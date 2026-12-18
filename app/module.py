@@ -65,19 +65,28 @@ def _requested_cents(text):
     return None
 
 
-def _asks_to_return_or_reports_problem(text):
-    """A message about a bought item going back, or a problem with it, is a case for the rules."""
-    if not text:
-        return False
-    return bool(
-        re.search(
-            r"\b(refund|return|send back|sent back|exchange|replacement|replace|credit|"
-            r"broken|stopped working|stopped|defective|faulty|damaged|wrong|missing|"
-            r"not working|doesn'?t work|does not work|unused)\b",
-            text,
-            re.IGNORECASE,
-        )
+def _refund_action(order_id, refund_cents, reason):
+    refund = Action(
+        tool="payments_refund",
+        args={
+            "order_id": order_id,
+            "amount": refund_cents,
+            "reason": reason,
+        },
+        key=["refund", order_id, str(refund_cents)],
+        else_on=["exceeds_remaining"],
+        else_actions=[
+            Action(
+                tool="helpdesk_reply",
+                args={
+                    "ticket_id": None,
+                    "text": "We could not process that refund.",
+                },
+                key=["reply-refused", order_id, str(refund_cents)],
+            ),
+        ],
     )
+    return refund
 
 
 def decide(event, facts, reading):
@@ -87,10 +96,13 @@ def decide(event, facts, reading):
     if data is None:
         return Decision(
             actions=[
-                _reply(
-                    ticket_id,
-                    "We need a little more information before we can process this request.",
-                    [],
+                Action(
+                    tool="helpdesk_reply",
+                    args={
+                        "ticket_id": ticket_id,
+                        "text": "We need a little information before we can process this request.",
+                    },
+                    key=["reply", ticket_id, "missing-info"],
                 ),
                 _status(ticket_id, "pending"),
             ],
@@ -120,12 +132,20 @@ def decide(event, facts, reading):
             clauses=[],
         )
 
-    remaining = payments.get("remaining_amount", 0)
     requested = _requested_cents(text)
+    remaining = payments.get("remaining_amount", 0)
 
-    # Step 3: an item case with no amount named — ask how much.
+    # Step 3: no amount named — but check step 6 condition first
+    # Step 6: question only, no amount, no item problem, no "can it go back"
+    asks_return = bool(re.search(r"\b(can|could|may)\b.*\bgo back|return|send back", text, re.IGNORECASE))
+    names_item_with_problem = bool(
+        re.search(r"\b(broken|defective|damaged|faulty|wrong|missing|stopped)\b", text, re.IGNORECASE)
+    )
+
     if requested is None:
-        if _asks_to_return_or_reports_problem(text):
+        if asks_return or names_item_with_problem:
+            # Customer asks about returning or reports a problem but named no amount.
+            # Step 3: amount needed.
             return Decision(
                 actions=[
                     _reply(ticket_id, "How much would you like refunded?", []),
@@ -134,7 +154,7 @@ def decide(event, facts, reading):
                 summary="asked for amount",
                 clauses=[],
             )
-        # Step 6: a plain question with no amount and no item problem.
+        # Step 6: question only
         return Decision(
             actions=[
                 _reply(ticket_id, f"How can we help you with order {order_id}?", []),
@@ -144,22 +164,33 @@ def decide(event, facts, reading):
             clauses=[],
         )
 
-    # Step 4/5: apply R1 cap — a straight cap at the remaining paid amount.
-    refund_cents = max(min(requested, remaining), 0)
+    # Step 4/5: apply R1 cap
+    refund_cents = min(requested, remaining)
     capped = requested > remaining
 
-    if capped:
-        reason = "R1 refund capped at remaining paid"
-        reply_text = (
-            f"We refunded {usd(refund_cents)} to your original payment method "
-            f"(the amount you asked for was over what remains paid, so we refunded "
-            f"the full remaining amount)."
+    if refund_cents == 0 and capped:
+        # Step 5 refused path: nothing remains
+        return Decision(
+            actions=[
+                _reply(ticket_id, "We could not process that refund.", []),
+                _status(ticket_id, "pending"),
+            ],
+            summary="refund refused; nothing remains",
+            clauses=["R1"],
         )
-    else:
+
+    if not capped:
         reason = "R1 refund as requested"
         reply_text = (
-            f"We refunded {usd(refund_cents)} to your original payment method "
-            f"for order {order_id}."
+            f"We refunded {refund_cents} cents to your original payment method "
+            f"for order {order_id}. (Rule R1.)"
+        )
+    else:
+        reason = "R1 refund capped at remaining paid"
+        reply_text = (
+            f"We refunded {refund_cents} cents to your original payment method "
+            f"(the amount you asked for was over what remains paid, so we refunded "
+            f"the full remaining amount). (Rule R1.)"
         )
 
     refund = Action(
@@ -172,7 +203,7 @@ def decide(event, facts, reading):
                 tool="helpdesk_reply",
                 args={
                     "ticket_id": ticket_id,
-                    "text": "We could not process that refund. (Rule R1.)",
+                    "text": "We could not process that refund.",
                 },
                 key=["reply", ticket_id, "refund-refused"],
             ),
@@ -183,10 +214,14 @@ def decide(event, facts, reading):
     return Decision(
         actions=[
             refund,
-            _reply(ticket_id, reply_text, ["R1"]),
+            Action(
+                tool="helpdesk_reply",
+                args={"ticket_id": ticket_id, "text": reply_text},
+                key=["reply", ticket_id, f"refund-{refund_cents}"],
+            ),
             _status(ticket_id, "solved"),
         ],
-        summary=f"refunded {usd(refund_cents)}",
+        summary=f"refunded {refund_cents} cents",
         clauses=["R1"],
     )
 
@@ -195,10 +230,13 @@ def on_error(event, message):
     ticket_id = event["payload"]["ticket_id"]
     return Decision(
         actions=[
-            _reply(
-                ticket_id,
-                "We need a little more information before we can process this request.",
-                [],
+            Action(
+                tool="helpdesk_reply",
+                args={
+                    "ticket_id": ticket_id,
+                    "text": "We need a little information before we can process this request.",
+                },
+                key=["reply", ticket_id, "error"],
             ),
             _status(ticket_id, "pending"),
         ],
