@@ -102,8 +102,8 @@
   "outputSchema": null,
   "example": {
    "ticket_ids": [
-    "ticket_101",
-    "ticket_102"
+    "tick_101",
+    "tick_102"
    ]
   }
  },
@@ -162,11 +162,11 @@
   },
   "outputSchema": null,
   "example": {
-   "order_id": "ord_123",
-   "paid": 5000,
-   "refunded": 0,
-   "credited": 0,
-   "remaining": 5000
+   "order_id": "ord_12345",
+   "paid_amount": 5000,
+   "refunded_amount": 0,
+   "credited_amount": 0,
+   "remaining_amount": 5000
   }
  },
  {

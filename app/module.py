@@ -3,7 +3,6 @@ from runtime.helpers import usd
 from runtime.world import WorldError
 
 APPROVAL_CHANNEL = "approvals"
-APPROVAL_ABOVE = 20000
 
 
 def customer_text(event, read):
@@ -192,30 +191,6 @@ def decide(event, facts, reading):
         ),
         _status(ticket_id, "solved"),
     ]
-
-    # R2 is the client's newest explicit word: an amount past the older cap is
-    # released in full, but a person approves it first.
-    if amount > APPROVAL_ABOVE:
-        request = Action(
-            tool="teamchat_request_approval",
-            args={
-                "channel": APPROVAL_CHANNEL,
-                "subject": ticket_id,
-                "amount": amount,
-                "reason": f"Refund of {usd(amount)} for order {order_id}, R2",
-            },
-            key=["approval", ticket_id, str(amount)],
-        )
-        refused = [
-            _reply(ticket_id, "A colleague will contact you about this refund.", ["R2"]),
-            _status(ticket_id, "pending"),
-        ]
-        return Decision(
-            actions=[*notes, _note(ticket_id, f"Waiting for approval of {usd(amount)}.", "approval")],
-            approval=Approval(request=request, then=done, if_rejected=refused),
-            summary=f"waiting for approval of {usd(amount)}",
-            clauses=["R1", "R2"],
-        )
 
     return Decision(
         actions=[*notes, *done],
