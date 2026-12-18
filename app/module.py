@@ -1,7 +1,9 @@
 from runtime.contract import Action, Approval, Decision
+from runtime.helpers import usd
 from runtime.world import WorldError
 
 APPROVAL_CHANNEL = "approvals"
+OLDER_CAP = 20000
 
 
 def customer_text(event, read):
@@ -129,10 +131,9 @@ def decide(event, facts, reading):
             clauses=[],
         )
 
+    paid = payments.get("paid", 0)
     remaining = payments.get("remaining", 0)
 
-    # The requested amount is a fact the model reports; the raw wording is never
-    # read for money, so the same request in other words decides the same.
     requested = reading.details.get("amount")
     if requested is None:
         requested = reading.details.get("requested_amount")
@@ -163,11 +164,12 @@ def decide(event, facts, reading):
             clauses=[],
         )
 
-    # R1: what the customer asks for, never more than what they paid.
-    capped_amount = min(requested_cents, remaining)
-    capped = requested_cents > remaining
+    # R1: refund what the customer asks for, up to what they paid.
+    amount = min(requested_cents, paid)
+    if remaining < amount:
+        amount = remaining
 
-    if capped_amount <= 0:
+    if amount <= 0:
         return Decision(
             actions=[
                 *notes,
@@ -178,27 +180,11 @@ def decide(event, facts, reading):
             clauses=["R1"],
         )
 
-    reason = "R1 refund as requested" if not capped else "R1 refund up to what was paid"
-
-    if capped:
-        told = (
-            f"We can refund the remaining {usd(capped_amount)} on order {order_id}, "
-            f"because that is all that is left paid. Reply to accept and we will send it back."
-        )
-        return Decision(
-            actions=[
-                *notes,
-                _reply(ticket_id, told, ["R1"]),
-                _status(ticket_id, "pending"),
-            ],
-            summary=f"offered {usd(capped_amount)}",
-            clauses=["R1"],
-        )
-
+    reason = "R1 refund as requested"
     refund = Action(
         tool="payments_refund",
-        args={"order_id": order_id, "amount": capped_amount, "reason": reason},
-        key=["refund", order_id, str(capped_amount)],
+        args={"order_id": order_id, "amount": amount, "reason": reason},
+        key=["refund", order_id, str(amount)],
         else_on=["exceeds_remaining", "out_of_stock"],
         else_actions=[
             _reply(ticket_id, "We could not process that refund; a colleague will help.", ["R1"]),
@@ -206,47 +192,46 @@ def decide(event, facts, reading):
         ],
     )
 
-    post = _post_refund(ticket_id, order_id, capped_amount, ["R2"])
+    post = _post_refund(ticket_id, order_id, amount, ["R2"])
 
     done = [
         refund,
         post,
         _reply(
             ticket_id,
-            f"We refunded {usd(capped_amount)} to your original payment method for order {order_id}.",
+            f"We refunded {usd(amount)} to your original payment method for order {order_id}.",
             ["R1", "R2"],
         ),
         _status(ticket_id, "solved"),
     ]
 
-    # R2 is newer than an older cap and is followed as written; when the refund
-    # goes past that older cap, a person releases it first.
-    OLDER_CAP = 20000
-    if capped_amount > OLDER_CAP:
+    # R2 is the client's newest explicit word and is followed in full: an amount
+    # past the older cap is released by a person first.
+    if amount > OLDER_CAP:
         request = Action(
             tool="teamchat_request_approval",
             args={
                 "channel": APPROVAL_CHANNEL,
                 "subject": ticket_id,
-                "amount": capped_amount,
-                "reason": f"Refund of {usd(capped_amount)} for order {order_id}, R2",
+                "amount": amount,
+                "reason": f"Refund of {usd(amount)} for order {order_id}, R2",
             },
-            key=["approval", ticket_id, str(capped_amount)],
+            key=["approval", ticket_id, str(amount)],
         )
         refused = [
             _reply(ticket_id, "A colleague will contact you about this refund.", ["R2"]),
             _status(ticket_id, "pending"),
         ]
         return Decision(
-            actions=[*notes, _note(ticket_id, f"Waiting for approval of {usd(capped_amount)}.", "approval")],
+            actions=[*notes, _note(ticket_id, f"Waiting for approval of {usd(amount)}.", "approval")],
             approval=Approval(request=request, then=done, if_rejected=refused),
-            summary=f"waiting for approval of {usd(capped_amount)}",
+            summary=f"waiting for approval of {usd(amount)}",
             clauses=["R1", "R2"],
         )
 
     return Decision(
         actions=[*notes, *done],
-        summary=f"refunded {usd(capped_amount)}",
+        summary=f"refunded {usd(amount)}",
         clauses=["R1", "R2"],
     )
 
