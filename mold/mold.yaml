@@ -1,0 +1,33 @@
+product_id: contract-check-shop-d23287
+version: 1.0.0
+client_name: Contract check shop
+brief: Build an app that refunds what each ticket asks for and tells the customer.
+rules:
+- id: R1
+  text: Refund what the customer asks for, up to what they paid.
+  params: {}
+  source:
+    person: sam
+    question_id: q10
+    quote: Refund what the customer asks for, up to what they paid.
+  default: false
+  reason: null
+money:
+- rule_id: R1
+  kind: cap
+  value: 100
+  value_to: null
+  unit: percent
+  condition: refund request
+  outcome: refund amount
+  step: 1
+services: []
+decisions:
+- decision: refund
+  reason: requested amount within paid limit
+  rule_ids:
+  - R1
+success: []
+findings: []
+events: []
+reading: null
