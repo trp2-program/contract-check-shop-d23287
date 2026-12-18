@@ -65,6 +65,19 @@ def _requested_cents(text):
     return None
 
 
+def _looks_informational(text):
+    """True when the message reads as a plain question with no amount asked for."""
+    if not text:
+        return True
+    return bool(
+        re.search(
+            r"\b(where|when|how|why|what|which|who|can|could|may|would|is|are|do|does|did)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
 def decide(event, facts, reading):
     data = facts.get("ticket")
     ticket_id = event["payload"]["ticket_id"]
@@ -108,45 +121,47 @@ def decide(event, facts, reading):
     remaining = payments.get("remaining_amount", 0)
     requested = _requested_cents(text)
 
-    asks_return = bool(
-        re.search(r"\b(can|could|may|would)\b.*\b(go back|return|send back|refund)\b", text, re.IGNORECASE)
-        or re.search(r"\b(return|send back|refund)\b", text, re.IGNORECASE)
-    )
-    names_item_with_problem = bool(
-        re.search(
-            r"\b(broken|broken|defective|damaged|faulty|wrong|missing|stopped|doesn'?t work|not work)\b",
-            text,
-            re.IGNORECASE,
-        )
-    )
-
+    # Step 3: an amount is needed whenever the customer is asking about money.
+    # A plain how/where/when question with no amount is step 6; anything else
+    # that names an order and asks us to act needs the amount.
     if requested is None:
-        if asks_return or names_item_with_problem:
-            # Step 3: amount needed.
+        if _looks_informational(text):
             return Decision(
                 actions=[
-                    _reply(ticket_id, "How much would you like refunded?", []),
-                    _status(ticket_id, "pending"),
+                    _reply(ticket_id, f"How can we help you with order {order_id}?", []),
+                    _status(ticket_id, "open"),
                 ],
-                summary="asked for amount",
+                summary="question only",
                 clauses=[],
             )
-        # Step 6: question only
         return Decision(
             actions=[
-                _reply(ticket_id, f"How can we help you with order {order_id}?", []),
-                _status(ticket_id, "open"),
+                _reply(ticket_id, "How much would you like refunded?", []),
+                _status(ticket_id, "pending"),
             ],
-            summary="question only",
+            summary="asked for amount",
             clauses=[],
         )
 
-    # Step 4/5: apply R1 cap
+    # Step 4/5: apply R1 cap — the rule is a straight cap at remaining paid.
     refund_cents = min(requested, remaining)
     capped = requested > remaining
 
-    if refund_cents == 0:
-        # Nothing remains; step 5 refused path.
+    if capped:
+        reason = "R1 refund capped at remaining paid"
+        reply_text = (
+            f"We refunded {usd(refund_cents)} to your original payment method "
+            f"(the amount you asked for was over what remains paid, so we refunded "
+            f"the full remaining amount)."
+        )
+    else:
+        reason = "R1 refund as requested"
+        reply_text = (
+            f"We refunded {usd(refund_cents)} to your original payment method "
+            f"for order {order_id}."
+        )
+
+    if refund_cents <= 0:
         return Decision(
             actions=[
                 _reply(ticket_id, "We could not process that refund.", ["R1"]),
@@ -154,20 +169,6 @@ def decide(event, facts, reading):
             ],
             summary="refund refused; nothing remains",
             clauses=["R1"],
-        )
-
-    if not capped:
-        reason = "R1 refund as requested"
-        reply_text = (
-            f"We refunded {usd(refund_cents)} to your original payment method "
-            f"for order {order_id}."
-        )
-    else:
-        reason = "R1 refund capped at remaining paid"
-        reply_text = (
-            f"We refunded {usd(refund_cents)} to your original payment method "
-            f"(the amount you asked for was over what remains paid, so we refunded "
-            f"the full remaining amount)."
         )
 
     refund = Action(
