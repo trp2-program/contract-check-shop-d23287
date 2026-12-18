@@ -80,19 +80,6 @@ def _asks_to_return_or_reports_problem(text):
     )
 
 
-def _looks_informational(text):
-    """True when the message reads as a plain question with no amount asked for."""
-    if not text:
-        return True
-    return bool(
-        re.search(
-            r"\b(where|when|how|why|what|which|who|can|could|may|would|is|are|do|does|did)\b",
-            text,
-            re.IGNORECASE,
-        )
-    )
-
-
 def decide(event, facts, reading):
     data = facts.get("ticket")
     ticket_id = event["payload"]["ticket_id"]
@@ -136,10 +123,9 @@ def decide(event, facts, reading):
     remaining = payments.get("remaining_amount", 0)
     requested = _requested_cents(text)
 
-    # Step 6: a plain question with no amount and no item problem is not a refund case.
-    # Anything that names an item going back, or a problem with it, is a case for R1.
+    # Step 3: an item case with no amount named — ask how much.
     if requested is None:
-        if _asks_to_return_or_reports_problem(text) or not _looks_informational(text):
+        if _asks_to_return_or_reports_problem(text):
             return Decision(
                 actions=[
                     _reply(ticket_id, "How much would you like refunded?", []),
@@ -148,6 +134,7 @@ def decide(event, facts, reading):
                 summary="asked for amount",
                 clauses=[],
             )
+        # Step 6: a plain question with no amount and no item problem.
         return Decision(
             actions=[
                 _reply(ticket_id, f"How can we help you with order {order_id}?", []),
@@ -157,8 +144,8 @@ def decide(event, facts, reading):
             clauses=[],
         )
 
-    # Step 4/5: apply R1 cap — the rule is a straight cap at remaining paid.
-    refund_cents = min(requested, remaining)
+    # Step 4/5: apply R1 cap — a straight cap at the remaining paid amount.
+    refund_cents = max(min(requested, remaining), 0)
     capped = requested > remaining
 
     if capped:
@@ -173,22 +160,6 @@ def decide(event, facts, reading):
         reply_text = (
             f"We refunded {usd(refund_cents)} to your original payment method "
             f"for order {order_id}."
-        )
-
-    # Nothing remains payable: report what is left and leave the case open for a person.
-    if refund_cents <= 0:
-        return Decision(
-            actions=[
-                _reply(
-                    ticket_id,
-                    f"Nothing remains to refund on order {order_id}, so we refunded {usd(0)}. "
-                    f"A colleague will review your request.",
-                    ["R1"],
-                ),
-                _status(ticket_id, "pending"),
-            ],
-            summary="refund refused; nothing remains",
-            clauses=["R1"],
         )
 
     refund = Action(
