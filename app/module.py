@@ -56,37 +56,32 @@ def _status(ticket_id, status):
     )
 
 
+def _post_refund(ticket_id, order_id, amount, rules):
+    text = f"Refund of {usd(amount)} issued for order {order_id} on ticket {ticket_id}. (Rule {', '.join(rules)}.)"
+    return Action(
+        tool="teamchat_post",
+        args={"channel": "approvals", "text": text},
+        key=["teamchat", "approvals", ticket_id, str(amount)],
+    )
+
+
 def _requested_cents(text):
     if not text:
         return None
-    m = re.search(r"(\d+)\s*cents?\b", text, re.IGNORECASE)
+    m = re.search(r"\$?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:dollars|usd)?", text, re.IGNORECASE)
+    m2 = re.search(r"(\d+)\s*cents?\b", text, re.IGNORECASE)
+    if m2:
+        return int(m2.group(1))
     if m:
-        return int(m.group(1))
+        raw = m.group(1).replace(",", "")
+        try:
+            if "." in raw:
+                return int(round(float(raw) * 100))
+            val = int(raw)
+            return val * 100
+        except ValueError:
+            return None
     return None
-
-
-def _refund_action(order_id, refund_cents, reason):
-    refund = Action(
-        tool="payments_refund",
-        args={
-            "order_id": order_id,
-            "amount": refund_cents,
-            "reason": reason,
-        },
-        key=["refund", order_id, str(refund_cents)],
-        else_on=["exceeds_remaining"],
-        else_actions=[
-            Action(
-                tool="helpdesk_reply",
-                args={
-                    "ticket_id": None,
-                    "text": "We could not process that refund.",
-                },
-                key=["reply-refused", order_id, str(refund_cents)],
-            ),
-        ],
-    )
-    return refund
 
 
 def decide(event, facts, reading):
@@ -117,7 +112,6 @@ def decide(event, facts, reading):
     payments = facts.get("payments")
     text = data.get("text") or ""
 
-    # Step 2: missing facts
     if not order_id or payments is None:
         return Decision(
             actions=[
@@ -133,19 +127,15 @@ def decide(event, facts, reading):
         )
 
     requested = _requested_cents(text)
-    remaining = payments.get("remaining_amount", 0)
+    remaining = payments.get("remaining", 0)
 
-    # Step 3: no amount named — but check step 6 condition first
-    # Step 6: question only, no amount, no item problem, no "can it go back"
-    asks_return = bool(re.search(r"\b(can|could|may)\b.*\bgo back|return|send back", text, re.IGNORECASE))
+    asks_return = bool(re.search(r"\b(can|could|may)\b.*\b(go back|return|send back)", text, re.IGNORECASE))
     names_item_with_problem = bool(
         re.search(r"\b(broken|defective|damaged|faulty|wrong|missing|stopped)\b", text, re.IGNORECASE)
     )
 
     if requested is None:
         if asks_return or names_item_with_problem:
-            # Customer asks about returning or reports a problem but named no amount.
-            # Step 3: amount needed.
             return Decision(
                 actions=[
                     _reply(ticket_id, "How much would you like refunded?", []),
@@ -154,7 +144,6 @@ def decide(event, facts, reading):
                 summary="asked for amount",
                 clauses=[],
             )
-        # Step 6: question only
         return Decision(
             actions=[
                 _reply(ticket_id, f"How can we help you with order {order_id}?", []),
@@ -164,39 +153,30 @@ def decide(event, facts, reading):
             clauses=[],
         )
 
-    # Step 4/5: apply R1 cap
-    refund_cents = min(requested, remaining)
+    # R1: refund the requested amount, capped at paid (remaining on the line).
+    capped_amount = min(requested, remaining)
     capped = requested > remaining
 
-    if refund_cents == 0 and capped:
-        # Step 5 refused path: nothing remains
+    if capped_amount == 0 and capped:
         return Decision(
             actions=[
-                _reply(ticket_id, "We could not process that refund.", []),
+                _reply(ticket_id, "We could not process that refund.", ["R1"]),
                 _status(ticket_id, "pending"),
             ],
             summary="refund refused; nothing remains",
             clauses=["R1"],
         )
 
-    if not capped:
-        reason = "R1 refund as requested"
-        reply_text = (
-            f"We refunded {refund_cents} cents to your original payment method "
-            f"for order {order_id}. (Rule R1.)"
-        )
-    else:
-        reason = "R1 refund capped at remaining paid"
-        reply_text = (
-            f"We refunded {refund_cents} cents to your original payment method "
-            f"(the amount you asked for was over what remains paid, so we refunded "
-            f"the full remaining amount). (Rule R1.)"
-        )
+    reason = "R1 refund as requested" if not capped else "R1 refund capped at remaining paid"
+
+    # R2 (newer words): post every refund in #approvals; newer words win and
+    # give more than the older cap, so the post stands in full.
+    post = _post_refund(ticket_id, order_id, capped_amount, ["R2"])
 
     refund = Action(
         tool="payments_refund",
-        args={"order_id": order_id, "amount": refund_cents, "reason": reason},
-        key=["refund", order_id, str(refund_cents)],
+        args={"order_id": order_id, "amount": capped_amount, "reason": reason},
+        key=["refund", order_id, str(capped_amount)],
         else_on=["exceeds_remaining"],
         else_actions=[
             Action(
@@ -211,18 +191,30 @@ def decide(event, facts, reading):
         ],
     )
 
+    if not capped:
+        reply_text = (
+            f"We refunded {usd(capped_amount)} to your original payment method "
+            f"for order {order_id}, and posted it in #approvals."
+        )
+    else:
+        reply_text = (
+            f"We refunded the full remaining amount of {usd(capped_amount)} on order {order_id} "
+            f"(you asked for more than remains paid), and posted it in #approvals."
+        )
+
     return Decision(
         actions=[
             refund,
+            post,
             Action(
                 tool="helpdesk_reply",
                 args={"ticket_id": ticket_id, "text": reply_text},
-                key=["reply", ticket_id, f"refund-{refund_cents}"],
+                key=["reply", ticket_id, f"refund-{capped_amount}"],
             ),
             _status(ticket_id, "solved"),
         ],
-        summary=f"refunded {refund_cents} cents",
-        clauses=["R1"],
+        summary=f"refunded {usd(capped_amount)} and posted in #approvals",
+        clauses=["R1", "R2"],
     )
 
 
