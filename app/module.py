@@ -65,6 +65,21 @@ def _requested_cents(text):
     return None
 
 
+def _asks_to_return_or_reports_problem(text):
+    """A message about a bought item going back, or a problem with it, is a case for the rules."""
+    if not text:
+        return False
+    return bool(
+        re.search(
+            r"\b(refund|return|send back|sent back|exchange|replacement|replace|credit|"
+            r"broken|stopped working|stopped|defective|faulty|damaged|wrong|missing|"
+            r"not working|doesn'?t work|does not work|unused)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
 def _looks_informational(text):
     """True when the message reads as a plain question with no amount asked for."""
     if not text:
@@ -121,25 +136,24 @@ def decide(event, facts, reading):
     remaining = payments.get("remaining_amount", 0)
     requested = _requested_cents(text)
 
-    # Step 3: an amount is needed whenever the customer is asking about money.
-    # A plain how/where/when question with no amount is step 6; anything else
-    # that names an order and asks us to act needs the amount.
+    # Step 6: a plain question with no amount and no item problem is not a refund case.
+    # Anything that names an item going back, or a problem with it, is a case for R1.
     if requested is None:
-        if _looks_informational(text):
+        if _asks_to_return_or_reports_problem(text) or not _looks_informational(text):
             return Decision(
                 actions=[
-                    _reply(ticket_id, f"How can we help you with order {order_id}?", []),
-                    _status(ticket_id, "open"),
+                    _reply(ticket_id, "How much would you like refunded?", []),
+                    _status(ticket_id, "pending"),
                 ],
-                summary="question only",
+                summary="asked for amount",
                 clauses=[],
             )
         return Decision(
             actions=[
-                _reply(ticket_id, "How much would you like refunded?", []),
-                _status(ticket_id, "pending"),
+                _reply(ticket_id, f"How can we help you with order {order_id}?", []),
+                _status(ticket_id, "open"),
             ],
-            summary="asked for amount",
+            summary="question only",
             clauses=[],
         )
 
@@ -161,10 +175,16 @@ def decide(event, facts, reading):
             f"for order {order_id}."
         )
 
+    # Nothing remains payable: report what is left and leave the case open for a person.
     if refund_cents <= 0:
         return Decision(
             actions=[
-                _reply(ticket_id, "We could not process that refund.", ["R1"]),
+                _reply(
+                    ticket_id,
+                    f"Nothing remains to refund on order {order_id}, so we refunded {usd(0)}. "
+                    f"A colleague will review your request.",
+                    ["R1"],
+                ),
                 _status(ticket_id, "pending"),
             ],
             summary="refund refused; nothing remains",
@@ -179,7 +199,10 @@ def decide(event, facts, reading):
         else_actions=[
             Action(
                 tool="helpdesk_reply",
-                args={"ticket_id": ticket_id, "text": "We could not process that refund. (Rule R1.)"},
+                args={
+                    "ticket_id": ticket_id,
+                    "text": "We could not process that refund. (Rule R1.)",
+                },
                 key=["reply", ticket_id, "refund-refused"],
             ),
             _status(ticket_id, "pending"),
