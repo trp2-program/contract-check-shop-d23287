@@ -1,5 +1,5 @@
 product_id: contract-check-shop-d23287
-version: 1.0.0
+version: 1.1.0
 client_name: Contract check shop
 brief: Build an app that refunds what each ticket asks for and tells the customer.
 rules:
@@ -12,21 +12,48 @@ rules:
     quote: Refund what the customer asks for, up to what they paid.
   default: false
   reason: null
+- id: R2
+  text: 'Post every refund in #approvals.'
+  params: {}
+  source:
+    person: change order
+    question_id: check-change-1
+    quote: 'post every refund in #approvals too'
+  default: false
+  reason: null
 money:
-- rule_id: R1
+- condition: refund requested
   kind: cap
+  outcome: refund what the customer asks for
+  rule_id: R1
+  step: 1
+  unit: percent
   value: 100
   value_to: null
+- condition: refund requested
+  kind: cap
+  outcome: never refund more than was paid
+  rule_id: R1
+  step: 2
   unit: percent
-  condition: refund request
-  outcome: refund amount
-  step: 1
+  value: 100
+  value_to: null
 services: []
 decisions:
-- decision: refund
-  reason: requested amount within paid limit
+- decision: refund amount
+  reason: The refund must equal the customer's requested amount, but must never exceed the amount they
+    actually paid.
   rule_ids:
   - R1
+- decision: refund notification channel
+  reason: 'The software must post every issued refund in the #approvals channel.'
+  rule_ids:
+  - R2
+- decision: 'Where the words of R2 give more than an older cap on what may be paid back, the newer words
+    win: an amount such as a bonus is added in full, not cut to the older cap'
+  reason: The client's latest explicit words are followed (D39).
+  rule_ids:
+  - R2
 success: []
 findings: []
 events: []
