@@ -121,7 +121,6 @@ def decide(event, facts, reading):
         )
 
     paid = payments.get("paid", 0)
-    remaining = payments.get("remaining", 0)
 
     requested = reading.details.get("amount")
     if requested is None:
@@ -177,7 +176,7 @@ def decide(event, facts, reading):
         else_on=["exceeds_remaining", "out_of_stock"],
         else_actions=[
             _reply(ticket_id, "We could not process that refund; a colleague will help.", ["R1"]),
-            _status(ticket_id, "with_person"),
+            _status(ticket_id, "pending"),
         ],
     )
 
