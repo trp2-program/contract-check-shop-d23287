@@ -65,30 +65,6 @@ def _requested_cents(text):
     return None
 
 
-def _refund_action(order_id, refund_cents, reason):
-    refund = Action(
-        tool="payments_refund",
-        args={
-            "order_id": order_id,
-            "amount": refund_cents,
-            "reason": reason,
-        },
-        key=["refund", order_id, str(refund_cents)],
-        else_on=["exceeds_remaining"],
-        else_actions=[
-            Action(
-                tool="helpdesk_reply",
-                args={
-                    "ticket_id": None,
-                    "text": "We could not process that refund.",
-                },
-                key=["reply-refused", order_id, str(refund_cents)],
-            ),
-        ],
-    )
-    return refund
-
-
 def decide(event, facts, reading):
     data = facts.get("ticket")
     ticket_id = event["payload"]["ticket_id"]
@@ -96,13 +72,10 @@ def decide(event, facts, reading):
     if data is None:
         return Decision(
             actions=[
-                Action(
-                    tool="helpdesk_reply",
-                    args={
-                        "ticket_id": ticket_id,
-                        "text": "We need a little information before we can process this request.",
-                    },
-                    key=["reply", ticket_id, "missing-info"],
+                _reply(
+                    ticket_id,
+                    "We need a little more information before we can process this request.",
+                    [],
                 ),
                 _status(ticket_id, "pending"),
             ],
@@ -132,19 +105,23 @@ def decide(event, facts, reading):
             clauses=[],
         )
 
-    requested = _requested_cents(text)
     remaining = payments.get("remaining_amount", 0)
+    requested = _requested_cents(text)
 
-    # Step 3: no amount named — but check step 6 condition first
-    # Step 6: question only, no amount, no item problem, no "can it go back"
-    asks_return = bool(re.search(r"\b(can|could|may)\b.*\bgo back|return|send back", text, re.IGNORECASE))
+    asks_return = bool(
+        re.search(r"\b(can|could|may|would)\b.*\b(go back|return|send back|refund)\b", text, re.IGNORECASE)
+        or re.search(r"\b(return|send back|refund)\b", text, re.IGNORECASE)
+    )
     names_item_with_problem = bool(
-        re.search(r"\b(broken|defective|damaged|faulty|wrong|missing|stopped)\b", text, re.IGNORECASE)
+        re.search(
+            r"\b(broken|broken|defective|damaged|faulty|wrong|missing|stopped|doesn'?t work|not work)\b",
+            text,
+            re.IGNORECASE,
+        )
     )
 
     if requested is None:
         if asks_return or names_item_with_problem:
-            # Customer asks about returning or reports a problem but named no amount.
             # Step 3: amount needed.
             return Decision(
                 actions=[
@@ -168,11 +145,11 @@ def decide(event, facts, reading):
     refund_cents = min(requested, remaining)
     capped = requested > remaining
 
-    if refund_cents == 0 and capped:
-        # Step 5 refused path: nothing remains
+    if refund_cents == 0:
+        # Nothing remains; step 5 refused path.
         return Decision(
             actions=[
-                _reply(ticket_id, "We could not process that refund.", []),
+                _reply(ticket_id, "We could not process that refund.", ["R1"]),
                 _status(ticket_id, "pending"),
             ],
             summary="refund refused; nothing remains",
@@ -182,15 +159,15 @@ def decide(event, facts, reading):
     if not capped:
         reason = "R1 refund as requested"
         reply_text = (
-            f"We refunded {refund_cents} cents to your original payment method "
-            f"for order {order_id}. (Rule R1.)"
+            f"We refunded {usd(refund_cents)} to your original payment method "
+            f"for order {order_id}."
         )
     else:
         reason = "R1 refund capped at remaining paid"
         reply_text = (
-            f"We refunded {refund_cents} cents to your original payment method "
+            f"We refunded {usd(refund_cents)} to your original payment method "
             f"(the amount you asked for was over what remains paid, so we refunded "
-            f"the full remaining amount). (Rule R1.)"
+            f"the full remaining amount)."
         )
 
     refund = Action(
@@ -201,10 +178,7 @@ def decide(event, facts, reading):
         else_actions=[
             Action(
                 tool="helpdesk_reply",
-                args={
-                    "ticket_id": ticket_id,
-                    "text": "We could not process that refund.",
-                },
+                args={"ticket_id": ticket_id, "text": "We could not process that refund. (Rule R1.)"},
                 key=["reply", ticket_id, "refund-refused"],
             ),
             _status(ticket_id, "pending"),
@@ -214,14 +188,10 @@ def decide(event, facts, reading):
     return Decision(
         actions=[
             refund,
-            Action(
-                tool="helpdesk_reply",
-                args={"ticket_id": ticket_id, "text": reply_text},
-                key=["reply", ticket_id, f"refund-{refund_cents}"],
-            ),
+            _reply(ticket_id, reply_text, ["R1"]),
             _status(ticket_id, "solved"),
         ],
-        summary=f"refunded {refund_cents} cents",
+        summary=f"refunded {usd(refund_cents)}",
         clauses=["R1"],
     )
 
@@ -230,13 +200,10 @@ def on_error(event, message):
     ticket_id = event["payload"]["ticket_id"]
     return Decision(
         actions=[
-            Action(
-                tool="helpdesk_reply",
-                args={
-                    "ticket_id": ticket_id,
-                    "text": "We need a little information before we can process this request.",
-                },
-                key=["reply", ticket_id, "error"],
+            _reply(
+                ticket_id,
+                "We need a little more information before we can process this request.",
+                [],
             ),
             _status(ticket_id, "pending"),
         ],
