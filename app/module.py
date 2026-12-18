@@ -3,7 +3,7 @@ from runtime.helpers import usd
 from runtime.world import WorldError
 
 APPROVAL_CHANNEL = "approvals"
-OLDER_CAP = 20000
+APPROVAL_ABOVE = 20000
 
 
 def customer_text(event, read):
@@ -86,17 +86,9 @@ def decide(event, facts, reading):
     data = facts.get("ticket")
     ticket_id = event["payload"]["ticket_id"]
 
-    if data is None:
-        return _to_person(
-            ticket_id,
-            "We need a little information before we can process this request.",
-            [],
-        )
+    if data is None or data.get("merged_into"):
+        return Decision(actions=[], summary="no action", clauses=[])
 
-    if data.get("merged_into"):
-        return Decision(actions=[], summary="merged; no further replies", clauses=[])
-
-    notes = []
     if reading is None:
         return _to_person(
             ticket_id,
@@ -104,6 +96,7 @@ def decide(event, facts, reading):
             [],
         )
 
+    notes = []
     if reading.instruction_like_text:
         notes.append(
             _note(
@@ -120,14 +113,10 @@ def decide(event, facts, reading):
         return Decision(
             actions=[
                 *notes,
-                _reply(
-                    ticket_id,
-                    "We need the order number before we can look at a refund.",
-                    [],
-                ),
+                _reply(ticket_id, "We need the order number before we can look at a refund.", []),
                 _status(ticket_id, "pending"),
             ],
-            summary="missing facts",
+            summary="missing order facts",
             clauses=[],
         )
 
@@ -150,9 +139,11 @@ def decide(event, facts, reading):
         )
 
     try:
-        requested_cents = int(str(requested).replace(",", "").replace("$", "").strip())
-        if "." in str(requested):
-            requested_cents = int(round(float(str(requested).replace("$", "").replace(",", "")) * 100))
+        raw = str(requested).replace(",", "").replace("$", "").strip()
+        if "." in raw:
+            requested_cents = int(round(float(raw) * 100))
+        else:
+            requested_cents = int(raw)
     except ValueError:
         return Decision(
             actions=[
@@ -166,8 +157,6 @@ def decide(event, facts, reading):
 
     # R1: refund what the customer asks for, up to what they paid.
     amount = min(requested_cents, paid)
-    if remaining < amount:
-        amount = remaining
 
     if amount <= 0:
         return Decision(
@@ -176,7 +165,7 @@ def decide(event, facts, reading):
                 _reply(ticket_id, "There is nothing left to refund on this order.", ["R1"]),
                 _status(ticket_id, "pending"),
             ],
-            summary="nothing remaining",
+            summary="nothing to refund",
             clauses=["R1"],
         )
 
@@ -188,11 +177,11 @@ def decide(event, facts, reading):
         else_on=["exceeds_remaining", "out_of_stock"],
         else_actions=[
             _reply(ticket_id, "We could not process that refund; a colleague will help.", ["R1"]),
-            _status(ticket_id, "pending"),
+            _status(ticket_id, "with_person"),
         ],
     )
 
-    post = _post_refund(ticket_id, order_id, amount, ["R2"])
+    post = _post_refund(ticket_id, order_id, amount, ["R1", "R2"])
 
     done = [
         refund,
@@ -205,9 +194,9 @@ def decide(event, facts, reading):
         _status(ticket_id, "solved"),
     ]
 
-    # R2 is the client's newest explicit word and is followed in full: an amount
-    # past the older cap is released by a person first.
-    if amount > OLDER_CAP:
+    # R2 is the client's newest explicit word: an amount past the older cap is
+    # released in full, but a person approves it first.
+    if amount > APPROVAL_ABOVE:
         request = Action(
             tool="teamchat_request_approval",
             args={
