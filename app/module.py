@@ -114,7 +114,7 @@ def decide(event, facts, reading):
             actions=[
                 *notes,
                 _reply(ticket_id, "We need the order number before we can look at a refund.", []),
-                _status(ticket_id, "pending"),
+                _status(ticket_id, "open"),
             ],
             summary="missing order facts",
             clauses=[],
@@ -131,7 +131,7 @@ def decide(event, facts, reading):
             actions=[
                 *notes,
                 _reply(ticket_id, f"How much would you like refunded on order {order_id}?", []),
-                _status(ticket_id, "pending"),
+                _status(ticket_id, "open"),
             ],
             summary="asked for amount",
             clauses=[],
@@ -148,7 +148,7 @@ def decide(event, facts, reading):
             actions=[
                 *notes,
                 _reply(ticket_id, "Please tell us the refund amount in whole dollars.", []),
-                _status(ticket_id, "pending"),
+                _status(ticket_id, "open"),
             ],
             summary="amount unreadable",
             clauses=[],
@@ -162,7 +162,7 @@ def decide(event, facts, reading):
             actions=[
                 *notes,
                 _reply(ticket_id, "There is nothing left to refund on this order.", ["R1"]),
-                _status(ticket_id, "pending"),
+                _status(ticket_id, "open"),
             ],
             summary="nothing to refund",
             clauses=["R1"],
@@ -236,7 +236,7 @@ def on_error(event, message):
                 },
                 key=["reply", ticket_id, "error"],
             ),
-            _status(ticket_id, "pending"),
+            _status(ticket_id, "open"),
         ],
         summary=f"error: {message}",
         clauses=[],
